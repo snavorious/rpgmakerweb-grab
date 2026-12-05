@@ -24,6 +24,9 @@ local retry_url = false
 local tries = 0
 
 local discovered_outlinks = {}
+local url_item = {}
+local aborted_items = {}
+local url_tries = {}
 
 local function is_internal_host(host)
   if not host or host == "" then
@@ -47,14 +50,19 @@ local function extract_outlinks(text)
 end
 
 abort_item = function(item)
-  abortgrab = true
   if not item then
     item = item_name
   end
-  if item and not bad_items[item] then
-    io.stdout:write("Aborting item " .. tostring(item) .. ".\n")
-    io.stdout:flush()
-    bad_items[item] = true
+  if item then
+    aborted_items[item] = true
+    if item == item_name then
+      abortgrab = true
+    end
+    if not bad_items[item] then
+      io.stdout:write("Aborting item " .. tostring(item) .. ".\n")
+      io.stdout:flush()
+      bad_items[item] = true
+    end
   end
 end
 
@@ -86,28 +94,33 @@ find_item = function(url)
       return {["type"] = "thread", ["value"] = tid, ["raw"] = raw}
     end
   end
-  if not item_name then
-    local tid = string.match(url, "^https?://forums%.rpgmakerweb%.com/threads/[^/]*%.?(%d+)/?$")
-    if not tid then
-      tid = string.match(url, "^https?://forums%.rpgmakerweb%.com/threads/(%d+)/?$")
-    end
-    if tid then
-      return {["type"] = "thread", ["value"] = tid, ["raw"] = "thread:" .. tid}
-    end
+  local tid = string.match(url, "^https?://forums%.rpgmakerweb%.com/threads/[^/]+%.(%d+)/?")
+           or string.match(url, "^https?://forums%.rpgmakerweb%.com/threads/(%d+)/?")
+  if tid then
+    return {["type"] = "thread", ["value"] = tid, ["raw"] = "thread:" .. tid}
   end
   return nil
 end
 
 set_item = function(url)
+  if url_item[url] then
+    local owner = url_item[url]
+    if owner ~= item_name then
+      item_name = owner
+      abortgrab = (aborted_items[owner] == true)
+    end
+    return
+  end
   local found = find_item(url)
   if found then
     item_type = found["type"]
     item_value = found["value"]
+    url_item[url] = found["raw"]
     if found["raw"] ~= item_name then
-      abortgrab = false
       retry_url = false
       tries = 0
       item_name = found["raw"]
+      abortgrab = (aborted_items[item_name] == true)
       print("Archiving item " .. item_name)
     end
   end
@@ -132,7 +145,8 @@ end
 wget.callbacks.get_urls = function(file, url, is_css, iri)
   local urls = {}
   downloaded[url] = true
-  if abortgrab then
+  local owner = url_item[url] or item_name
+  if owner and aborted_items[owner] then
     return urls
   end
 
@@ -148,6 +162,7 @@ wget.callbacks.get_urls = function(file, url, is_css, iri)
     end
     seen[u] = true
     addedtolist[u] = true
+    url_item[u] = owner
     table.insert(urls, {url = u})
   end
 
@@ -175,10 +190,10 @@ wget.callbacks.get_urls = function(file, url, is_css, iri)
     end
 
     for att in string.gmatch(html, '(https?://forums%.rpgmakerweb%.com/attachments/[^"\'%s<>]+)') do
-      queue_url(att)
+      queue_url(string.gsub(att, "&amp;", "&"))
     end
     for rel in string.gmatch(html, '["\'](/attachments/[^"\'%s<>]+)["\']') do
-      queue_url("https://forums.rpgmakerweb.com" .. rel)
+      queue_url("https://forums.rpgmakerweb.com" .. string.gsub(rel, "&amp;", "&"))
     end
   end
 
@@ -189,8 +204,12 @@ wget.callbacks.write_to_warc = function(url, http_stat)
   local status_code = http_stat["statcode"]
   local url_str = url["url"]
   set_item(url_str)
-  if not item_name then
+  local owner = url_item[url_str] or item_name
+  if not owner then
     abort_item()
+    return false
+  end
+  if aborted_items[owner] then
     return false
   end
 
@@ -215,6 +234,7 @@ wget.callbacks.write_to_warc = function(url, http_stat)
   end
 
   retry_url = false
+  url_tries[url_str] = 0
   return true
 end
 
@@ -229,26 +249,31 @@ wget.callbacks.httploop_result = function(url, err, http_stat)
     return wget.actions.EXIT
   end
   set_item(url_str)
-  if abortgrab then
-    abort_item()
+  local owner = url_item[url_str] or item_name
+  if owner and aborted_items[owner] then
+    abort_item(owner)
     return wget.actions.EXIT
   end
   if retry_url or status_code == 0 or status_code == 429 or status_code >= 500 then
     retry_url = false
-    tries = tries + 1
-    if tries > 5 then
+    local t = (url_tries[url_str] or 0) + 1
+    url_tries[url_str] = t
+    tries = t
+    if t > 5 then
+      url_tries[url_str] = 0
       tries = 0
-      abort_item()
+      abort_item(owner)
       return wget.actions.EXIT
     end
     local sleep_time = math.max(2, math.random(
-      math.floor(math.pow(2, tries - 0.5)),
-      math.floor(math.pow(2, tries))
+      math.floor(math.pow(2, t - 0.5)),
+      math.floor(math.pow(2, t))
     ))
     os.execute("sleep " .. sleep_time)
     return wget.actions.CONTINUE
   end
   downloaded[url_str] = true
+  url_tries[url_str] = 0
   tries = 0
   return wget.actions.NOTHING
 end
