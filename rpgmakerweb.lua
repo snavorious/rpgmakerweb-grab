@@ -76,19 +76,24 @@ processed = function(url)
 end
 
 find_item = function(url)
-  if item_map[url] then
-    local raw = item_map[url]
+  local raw = item_map[url]
+  if not raw and string.sub(url, 1, 12) == "item-name://" then
+    raw = string.sub(url, 13)
+  end
+  if raw then
     local tid = string.match(raw, "^thread:(%d+)$")
     if tid then
       return {["type"] = "thread", ["value"] = tid, ["raw"] = raw}
     end
   end
-  local tid = string.match(url, "^https?://forums%.rpgmakerweb%.com/threads/[^/]*%.?(%d+)/?$")
-  if not tid then
-    tid = string.match(url, "^https?://forums%.rpgmakerweb%.com/threads/(%d+)/?$")
-  end
-  if tid then
-    return {["type"] = "thread", ["value"] = tid, ["raw"] = "thread:" .. tid}
+  if not item_name then
+    local tid = string.match(url, "^https?://forums%.rpgmakerweb%.com/threads/[^/]*%.?(%d+)/?$")
+    if not tid then
+      tid = string.match(url, "^https?://forums%.rpgmakerweb%.com/threads/(%d+)/?$")
+    end
+    if tid then
+      return {["type"] = "thread", ["value"] = tid, ["raw"] = "thread:" .. tid}
+    end
   end
   return nil
 end
@@ -149,6 +154,7 @@ wget.callbacks.get_urls = function(file, url, is_css, iri)
   -- Only queue thread pagination and attachments on thread pages
   local is_thread = string.match(url, "^https?://forums%.rpgmakerweb%.com/threads/") ~= nil
   if is_thread then
+    extract_outlinks(html)
     local is_page1 = not string.match(url, "/page%-%d+/?$")
     if is_page1 then
       local canonical = string.match(html, '<link rel="canonical" href="(https?://forums%.rpgmakerweb%.com/threads/[^"]+)"') or url
@@ -170,6 +176,9 @@ wget.callbacks.get_urls = function(file, url, is_css, iri)
 
     for att in string.gmatch(html, '(https?://forums%.rpgmakerweb%.com/attachments/[^"\'%s<>]+)') do
       queue_url(att)
+    end
+    for rel in string.gmatch(html, '["\'](/attachments/[^"\'%s<>]+)["\']') do
+      queue_url("https://forums.rpgmakerweb.com" .. rel)
     end
   end
 
